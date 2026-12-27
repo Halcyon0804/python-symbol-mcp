@@ -1,0 +1,3 @@
+[submodule "NamiAgent"]
+    path = NamiAgent
+    url = https://github.com/aa1143/NamiAgent.git
