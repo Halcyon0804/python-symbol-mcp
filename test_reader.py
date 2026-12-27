@@ -31,6 +31,31 @@ class SymbolTests(unittest.TestCase):
     def test_method(self):
         self.assertIn("demo.py:6-7", reader.inspect_source("demo.py", "Store.save"))
 
+    def test_cross_file(self):
+        sub = self.root / "src"
+        sub.mkdir()
+        (sub / "more.py").write_text("def save(): pass", encoding="utf-8")
+        result = reader.handle("tools/call", {"name":"find_symbol","arguments":{"name":"save"}})
+        self.assertEqual(result["content"][0]["text"].splitlines(),
+                         ["demo.py:6 Store.save", "src/more.py:1 save"])
+        self.assertEqual(reader.find_symbol("Store.save"), "demo.py:6 Store.save")
+
+    def test_invalid_and_ignored_files(self):
+        (self.root / "bad.py").write_text("def invalid(", encoding="utf-8")
+        ignored = self.root / ".venv"
+        ignored.mkdir()
+        (ignored / "env.py").write_text("def save(): pass", encoding="utf-8")
+        result = reader.find_symbol("save")
+        self.assertIn("跳过 1", result)
+        self.assertNotIn("env.py", result)
+        self.assertIn("Store.save", result)
+
+    def test_limits(self):
+        self.assertIn("上限", reader.find_symbol("find", file_limit=0))
+        self.assertIn("最多返回", reader.find_symbol("find", result_limit=1))
+        with self.assertRaises(ValueError):
+            reader.find_symbol("../file")
+
     def test_boundaries(self):
         for name in ["../outside.py", "demo.csv", "missing.py"]:
             with self.subTest(name=name), self.assertRaises(ValueError):
@@ -54,7 +79,7 @@ class SymbolTests(unittest.TestCase):
                                 input=lines+"\n",capture_output=True,encoding="utf8",check=True,timeout=10)
         replies = list(map(json.loads,result.stdout.splitlines()))
         self.assertEqual([r["id"] for r in replies],[1,2,3])
-        self.assertEqual(len(replies[1]["result"]["tools"]),2)
+        self.assertEqual(len(replies[1]["result"]["tools"]),3)
         self.assertEqual(replies[2]["result"]["content"][0]["text"],"find\nStore.save")
 
 

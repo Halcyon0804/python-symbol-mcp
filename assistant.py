@@ -17,11 +17,12 @@ import mcp_client
 
 LIST = "mcp__code__list_symbols"
 READ = "mcp__code__read_symbol"
+FIND = "mcp__code__find_symbol"
 
 
 def session():
-    return agent.Session("code-reader", persist=False, tools=[LIST, READ, "list_dir"],
-                         system="只读分析代码。先列出符号，再按需查看实现，引用文件名与行号。")
+    return agent.Session("code-reader", persist=False, tools=[LIST, READ, FIND, "list_dir"],
+                         system="只读分析代码。未知路径时按名称查找定义，已知路径时列出符号。按需查看实现，引用文件名与行号。")
 
 
 def benchmark():
@@ -69,7 +70,7 @@ def main():
                                   ["-B", "-X", "utf8", str(HERE / "code_reader.py"), str(SOURCE)])
     try:
         server.initialize()
-        mcp_client.register_server(server, safe={"list_symbols", "read_symbol"})
+        mcp_client.register_server(server, safe={"find_symbol", "list_symbols", "read_symbol"})
         if args.ask:
             if not os.getenv("API_KEY"):
                 parser.error("在线问答需配置 API_KEY，可通过 BASE_URL 和 MODEL 指定服务。")
@@ -77,6 +78,7 @@ def main():
                 print(agent.run(session(), args.ask, client))
         else:
             benchmark()
+            assert "agent.py:" in server.call_tool("find_symbol", {"name":"Session.save"})
             method = server.call_tool("read_symbol", {"path": "agent.py", "name": "Session.save"})
             assert "def save(" in method
             for path, name in [("agent.py", "missing"), ("../agent.py", "run"), ("readme.md", "run")]:

@@ -15,8 +15,17 @@ python -X utf8 -c "import code_reader as r; print(r.inspect_source('code_reader.
 
 | 工具 | 参数示例 | 返回 |
 | --- | --- | --- |
+| `find_symbol` | `{"name":"Session.save"}` | 跨文件匹配定义，返回路径、定义行号和名称 |
 | `list_symbols` | `{"path":"code_reader.py"}` | 顶层函数及类方法名称 |
 | `read_symbol` | `{"path":"code_reader.py","name":"schema"}` | 相对路径、起止行、包含装饰器的定义 |
+
+只知道函数名时，先用 `find_symbol` 找到路径。比如在仓库根目录执行以下命令，不需要模型或其他依赖。
+
+```sh
+python -X utf8 -c "import code_reader as r; print(r.find_symbol('inspect_source'))"
+```
+
+支持按方法名查找多个类的同名方法，也可以指定类名消除歧义。默认最多扫描 300 个 Python 文件、返回 20 项，跳过隐藏目录、虚拟环境、符号链接和无法解析的源码。搜索按确定的目录顺序进行，每次从磁盘重新解析，适合小型工作区。
 
 ## 为什么分两步读取
 

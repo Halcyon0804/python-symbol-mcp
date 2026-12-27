@@ -2,6 +2,7 @@
 
 import ast
 import json
+import os
 import sys
 import tokenize
 from pathlib import Path
@@ -10,7 +11,7 @@ from pathlib import Path
 ROOT = Path.cwd()
 
 
-def inspect_source(path, name=None):
+def parse_source(path):
     file = (ROOT / path).resolve()
     if not file.is_relative_to(ROOT) or file.suffix != ".py":
         raise ValueError("只能读取工作区内的 Python 文件")
@@ -27,6 +28,11 @@ def inspect_source(path, name=None):
                     functions[f"{node.name}.{method.name}"] = method
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             functions[node.name] = node
+    return text, functions
+
+
+def inspect_source(path, name=None):
+    text, functions = parse_source(path)
     if name is None:
         return "\n".join(functions) or "没有找到函数或方法"
     if name not in functions:
@@ -35,6 +41,44 @@ def inspect_source(path, name=None):
     start = min([node.lineno] + [item.lineno for item in node.decorator_list])
     lines = text.splitlines(keepends=True)
     return f"{path}:{start}-{node.end_lineno}\n" + "".join(lines[start - 1:node.end_lineno])
+
+
+def find_symbol(name, file_limit=300, result_limit=20):
+    """Search exact function names or Class.method, without importing any files."""
+    skipped = scanned = 0
+    matches = []
+    ignored = {"venv", "node_modules", "__pycache__", "dist", "build", "site-packages"}
+    if not all(part.isidentifier() for part in name.split(".")) or name.count(".") > 1:
+        raise ValueError("请提供函数名或类名.方法名")
+    for folder, dirs, files in os.walk(ROOT, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in ignored
+                         and not (Path(folder) / d).is_symlink()
+                         and (Path(folder) / d).resolve().is_relative_to(ROOT))
+        for filename in sorted(files):
+            if not filename.endswith(".py") or filename.startswith("."):
+                continue
+            file = Path(folder) / filename
+            if file.is_symlink():
+                continue
+            if scanned >= file_limit:
+                return "\n".join(matches + [f"已达到 {file_limit} 个文件的检索上限，结果可能不完整"])
+            scanned += 1
+            path = file.relative_to(ROOT).as_posix()
+            try:
+                _, symbols = parse_source(path)
+            except (OSError, SyntaxError, ValueError, RuntimeError):
+                skipped += 1
+                continue
+            for key, node in symbols.items():
+                if key == name or key.split(".")[-1] == name:
+                    matches.append(f"{path}:{node.lineno} {key}")
+                    if len(matches) >= result_limit:
+                        return "\n".join(matches + [f"最多返回 {result_limit} 项，请缩小检索范围"])
+    if not matches:
+        matches.append("未找到匹配的函数或方法")
+    if skipped:
+        matches.append(f"跳过 {skipped} 个无法解析的文件")
+    return "\n".join(matches)
 
 
 def schema(name, description, fields):
@@ -49,6 +93,7 @@ def schema(name, description, fields):
 
 
 TOOLS = [
+    schema("find_symbol", "只知道函数或方法名时，跨文件查找定义路径及行号。", ["name"]),
     schema("list_symbols", "列出 Python 文件的顶层函数名和类方法名。", ["path"]),
     schema("read_symbol", "按函数名或类名.方法名读取源码和行号。", ["path", "name"]),
 ]
@@ -66,12 +111,17 @@ def handle(method, params):
         raise KeyError(method)
     try:
         args = params.get("arguments", {})
-        required = {"path", "name"} if params.get("name") == "read_symbol" else {"path"}
+        spec = next((t for t in TOOLS if t["name"] == params.get("name")), None)
+        if not spec:
+            raise ValueError("未知工具")
+        required = set(spec["inputSchema"]["required"])
         if not isinstance(args, dict) or set(args) != required or not all(
             isinstance(v, str) and v.strip() for v in args.values()
         ):
             raise ValueError("请按工具定义提供非空字符串参数")
-        if params["name"] == "list_symbols":
+        if params["name"] == "find_symbol":
+            text = find_symbol(args["name"])
+        elif params["name"] == "list_symbols":
             text = inspect_source(args["path"])
         elif params["name"] == "read_symbol":
             text = inspect_source(args["path"], args["name"])
