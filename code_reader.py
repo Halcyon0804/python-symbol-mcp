@@ -6,6 +6,7 @@ import os
 import sys
 import tokenize
 from pathlib import Path
+from changes import changes, summary
 
 
 ROOT = Path.cwd()
@@ -93,6 +94,7 @@ def schema(name, description, fields):
 
 
 TOOLS = [
+    schema("changed_symbols", "比较 Git HEAD 与工作区，列出已跟踪 Python 文件中增删改的函数和行号，不返回源码。", []),
     schema("find_symbol", "只知道函数或方法名时，跨文件查找定义路径及行号。", ["name"]),
     schema("list_symbols", "列出 Python 文件的顶层函数名和类方法名。", ["path"]),
     schema("read_symbol", "按函数名或类名.方法名读取源码和行号。", ["path", "name"]),
@@ -119,7 +121,9 @@ def handle(method, params):
             isinstance(v, str) and v.strip() for v in args.values()
         ):
             raise ValueError("请按工具定义提供非空字符串参数")
-        if params["name"] == "find_symbol":
+        if params["name"] == "changed_symbols":
+            text = summary(changes(ROOT))
+        elif params["name"] == "find_symbol":
             text = find_symbol(args["name"])
         elif params["name"] == "list_symbols":
             text = inspect_source(args["path"])

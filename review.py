@@ -1,7 +1,9 @@
-"""Client-side policy for the three symbol tools. Keep source out of audit events."""
+"""Client-side policy for symbol tools. Keep source out of audit events."""
 import json
 import sys
 from datetime import datetime, timezone
+
+ALLOWED = ("find_symbol", "list_symbols", "read_symbol", "changed_symbols")
 
 
 def confirm(path, name):
@@ -29,15 +31,14 @@ class ReviewedTools:
         self.sequence = 0
 
     def list_tools(self):
-        return [t for t in self.client.list_tools()
-                if t["name"] in ("find_symbol", "list_symbols", "read_symbol")]
+        return [t for t in self.client.list_tools() if t["name"] in ALLOWED]
 
     def call_tool(self, tool, arguments):
         self.sequence += 1
         event = {"time": datetime.now(timezone.utc).isoformat(), "seq": self.sequence,
                  "tool": "unknown", "decision": "deny", "status": "blocked"}
         try:
-            if tool not in ("find_symbol", "list_symbols", "read_symbol"):
+            if tool not in ALLOWED:
                 return "Error: 工具不在允许列表中"
             event["tool"] = tool
             if tool == "read_symbol":

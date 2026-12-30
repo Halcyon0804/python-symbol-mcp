@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import code_reader as reader
+from changes import changes, summary
 from review import ReviewedTools
 
 
@@ -122,8 +123,85 @@ class SymbolTests(unittest.TestCase):
                                 input=lines+"\n",capture_output=True,encoding="utf8",check=True,timeout=10)
         replies = list(map(json.loads,result.stdout.splitlines()))
         self.assertEqual([r["id"] for r in replies],[1,2,3])
-        self.assertEqual(len(replies[1]["result"]["tools"]),3)
+        self.assertEqual({t["name"] for t in replies[1]["result"]["tools"]},
+                         {"find_symbol", "list_symbols", "read_symbol", "changed_symbols"})
         self.assertEqual(replies[2]["result"]["content"][0]["text"],"find\nStore.save")
+
+
+class ChangeTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.package = self.root / "包 one"
+        self.package.mkdir()
+        self.source = self.package / "api.py"
+        self.source.write_text(
+            "raise RuntimeError('must not execute')\n"
+            "class Store:\n    @trace\n    async def save(self): return 1\n"
+            "def old(): pass\n", encoding="utf-8")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git("commit", "-qm", "initial")
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                        "-c", "commit.gpgSign=false", *args],
+                       cwd=self.root, capture_output=True, check=True, timeout=10)
+
+    def test_staged_and_unstaged_changes_with_old_lines(self):
+        self.source.write_text("class Store:\n    @retry\n    async def save(self): return 1\n",
+                               encoding="utf-8")
+        self.git("add", ".")
+        with self.source.open("a", encoding="utf-8") as f:
+            f.write("def new(): pass\n")
+        data = changes(self.root)
+        records = {r["symbol"]: r for r in data["changes"]}
+        self.assertEqual(records["Store.save"], {
+            "symbol":"Store.save", "path":"包 one/api.py", "change":"modified",
+            "before":[3, 4], "after":[2, 3]})
+        self.assertEqual(records["old"]["change"], "deleted")
+        self.assertIsNone(records["old"]["after"])
+        self.assertEqual(records["new"]["change"], "added")
+        self.assertIn("deleted 包 one/api.py:5-5 old", summary(data))
+
+    def test_ignore_line_shifts_and_untracked_files(self):
+        (self.root / "extra.py").write_text("def other(): pass")
+        self.assertFalse(changes(self.root)["changes"])
+        self.source.write_text("# comment\n" + self.source.read_text(encoding="utf-8"),
+                               encoding="utf-8")
+        result = changes(self.root)
+        self.assertFalse(result["changes"])
+        self.assertIn("AST", summary(result))
+
+    def test_deletion_addition_and_commit_scope(self):
+        self.source.unlink()
+        (self.package / "new.py").write_text("def added(): pass")
+        (self.root / "outside.py").write_text("def outside(): pass")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "replace")
+        self.assertFalse(changes(self.root)["changes"])
+        result = changes(self.package, last_commit=True)
+        self.assertEqual({r["symbol"] for r in result["changes"]}, {"added","old","Store.save"})
+        self.assertTrue(changes(self.root, last_commit=True, limit=1)["truncated"])
+
+    def test_unparseable_file_does_not_hide_other_changes(self):
+        self.source.write_text("def broken(")
+        (self.root / "ok.py").write_text("def ok(): pass")
+        self.git("add", "ok.py")
+        result = changes(self.root)
+        self.assertEqual(result["notes"][0]["path"], "包 one/api.py")
+        self.assertEqual(result["changes"][0]["symbol"], "ok")
+
+    def test_mcp_returns_metadata_not_source_and_rejects_extra_arguments(self):
+        self.source.write_text("def run(): return 'private body'")
+        with patch.object(reader, "ROOT", self.root):
+            params = {"name": "changed_symbols", "arguments": {}}
+            answer = reader.handle("tools/call", params)["content"][0]["text"]
+            self.assertIn("added 包 one/api.py:1-1 run", answer)
+            self.assertNotIn("private body", answer)
+            params["arguments"] = {"root": ".."}
+            self.assertTrue(reader.handle("tools/call", params)["isError"])
 
 
 if __name__ == "__main__":

@@ -1,22 +1,41 @@
 # Python Symbol MCP
 
-让编程助手先定位函数，再由人决定是否把实现交给模型。用 Python 标准库实现 [stdio MCP 服务](code_reader.py)，解析 AST 时不执行目标文件。接入 [NamiAgent](assistant.py) 后，支持逐次授权和 JSONL 审计。
+审查一批 Python 改动时，我想先知道哪些函数变了，再决定要读哪几段实现。整文件交给 NamiAgent 有个具体问题：它只保留单次工具输出的前 4,000 个字符，排在后面的函数可能连签名都看不到。
 
-[人工确认演示](#人工确认与审计) · [对照实验](#为什么分两步读取) · [自动化测试](https://github.com/Halcyon0804/python-symbol-mcp/actions/workflows/tests.yml)
+[changes.py](changes.py) 比较 Git 版本中的函数定义，[code_reader.py](code_reader.py) 把查找和读取做成 MCP 工具。两者都用标准库，解析时不导入目标模块。[离线对照实验](#为什么分两步读取) · [测试记录](https://github.com/Halcyon0804/python-symbol-mcp/actions/workflows/tests.yml)
 
-## 快速试用
+## 先看上一次提交改了什么
 
-在仓库根目录运行，建议用 Python 3.11 或更新版本。前两条命令不需要安装依赖。
+准备好 Python 3.11+ 和 Git。下面这组命令不需要模型或 API Key。
 
 ```sh
+git clone https://github.com/Halcyon0804/python-symbol-mcp.git
+cd python-symbol-mcp
+python -X utf8 changes.py --last-commit
+python -X utf8 -c "import code_reader as r; print(r.inspect_source('changes.py', 'compare'))"
 python -X utf8 -m unittest -v test_reader
-python -X utf8 -c "import code_reader as r; print(r.inspect_source('code_reader.py', 'schema'))"
 ```
+
+第一条 Python 命令比较 HEAD 和它的第一个父提交。下一条按名称读取比较逻辑本身，返回路径、行号和函数体。想检查自己的项目，把目录传给脚本：
+
+```sh
+python -X utf8 changes.py ../my-project
+python -X utf8 changes.py ../my-project --json
+```
+
+默认比较 HEAD 和工作区最终内容，包含已暂存的新增文件，忽略未跟踪文件。比如在现有的 `Store.save` 上加一个装饰器，可能看到 `modified store.py:8-16 Store.save`。只在文件开头插一行注释，后面的函数不会逐个报变更。
+
+- 新增和修改显示新行号，删除显示旧行号。JSON 中的 `before` 和 `after` 可用于定位两侧范围。改名按删除和新增处理。
+- 比较对象是顶层函数和类的直接方法。嵌套函数的改动计入外层函数。模块常量、导入、注释等仍需对照 `git diff` 检查。
+- 最多检查 50 个已跟踪的 Python 文件。遇到重复定义、解析失败或超出大小限制时会标明文件；`--json` 保留本次扫描的全部记录。需要 Git 历史，单提交的浅克隆不能使用 `--last-commit`。
+
+## 在 MCP 客户端里使用
 
 使用 MCP 客户端时，把启动命令设为 Python 解释器，依次传入 `-X`、`utf8`、`code_reader.py 的绝对路径`、`允许读取的目录绝对路径`。启动后服务通过标准输入输出收发 JSON-RPC，不提供网络端口。
 
 | 工具 | 参数示例 | 返回 |
 | --- | --- | --- |
+| `changed_symbols` | `{}` | 已跟踪文件相对 HEAD 的变更类型、名称和行号，不返回代码 |
 | `find_symbol` | `{"name":"Session.save"}` | 跨文件匹配定义，返回路径、定义行号和名称 |
 | `list_symbols` | `{"path":"code_reader.py"}` | 顶层函数及类方法名称 |
 | `read_symbol` | `{"path":"code_reader.py","name":"schema"}` | 相对路径、起止行、包含装饰器的定义 |
@@ -31,9 +50,11 @@ python -X utf8 -c "import code_reader as r; print(r.find_symbol('inspect_source'
 
 ## 人工确认与审计
 
-在完成下方的子模块和依赖安装后，运行离线演示。它会启动真实 MCP 子进程，无需 API Key。
+下面几条命令用到仓库固定版本的 NamiAgent。第一次运行时，在虚拟环境里安装依赖。演示会启动 MCP 子进程，无需 API Key。
 
 ```sh
+git submodule update --init
+python -m pip install -r requirements.txt
 python -X utf8 assistant.py --review 2> review.log
 ```
 
@@ -41,7 +62,7 @@ python -X utf8 assistant.py --review 2> review.log
 
 | 请求 | 客户端行为 | 审计结果示例 |
 | --- | --- | --- |
-| 查路径、列符号 | 直接调用 | `automatic / ok` |
+| 查路径、列符号、看变更清单 | 直接调用 | `automatic / ok` |
 | 返回函数体 | 展示路径和名称，单次批准后调用 | `approved / ok` |
 | 拒绝、无交互终端或读取参数不完整 | 不向服务端发送读取请求 | `deny / blocked` |
 | 批准后服务端拒绝越界路径 | 返回错误，不放宽目录范围 | `approved / error` |
@@ -64,13 +85,20 @@ NamiAgent 第 11 课会截断超过 4,000 字符的单次工具结果。目标�
 ## 复现对照实验
 
 ```sh
-git clone --recurse-submodules https://github.com/Halcyon0804/python-symbol-mcp.git
-cd python-symbol-mcp
-python -m pip install -r requirements.txt
 python -X utf8 assistant.py
 ```
 
-已克隆的仓库可用 `git submodule update --init` 获取依赖。默认离线运行，仅使用 OpenAI SDK 消息类型。设置环境变量 `API_KEY` 后，`python -X utf8 assistant.py --ask "agent.py 中 run 如何调用工具？"` 可选用在线模型，默认使用上游 DeepSeek 接口，会向服务商发送提示和选中的源码，可能产生费用。
+先按上面的步骤安装子模块和依赖。对照实验固定使用教学仓库，离线运行。
+
+## 可选：让模型解释工作区改动
+
+只对可信且允许外发的代码使用。设置 `API_KEY` 后，以下命令会调用上游默认的 DeepSeek 接口，可能产生费用。提问、相对路径、行号和符号名称会随工具结果发送，函数体需要你在终端逐次同意。不要在提示里粘贴密钥或机密代码。
+
+```sh
+python -X utf8 assistant.py --workspace ../my-project --ask "列出未提交的函数变更，指出需要补哪些回归测试。"
+```
+
+模型只能申请查看当前实现。没有旧函数体时，不能据此断言行为发生了什么变化。
 
 ## 边界与来源
 

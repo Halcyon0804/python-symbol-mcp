@@ -6,7 +6,7 @@ import os
 import sys
 from pathlib import Path
 
-from review import ReviewedTools
+from review import ALLOWED, ReviewedTools
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE / "NamiAgent" / "lessons" / "lesson-11"
@@ -20,11 +20,13 @@ import mcp_client
 LIST = "mcp__code__list_symbols"
 READ = "mcp__code__read_symbol"
 FIND = "mcp__code__find_symbol"
+CHANGED = "mcp__code__changed_symbols"
 
 
 def session():
-    return agent.Session("code-reader", persist=False, tools=[LIST, READ, FIND],
-                         system="只读分析代码。未知路径时按名称查找定义，已知路径时列出符号。按需查看实现，引用文件名与行号。")
+    return agent.Session("code-reader", persist=False, tools=[LIST, READ, FIND, CHANGED],
+                         system="只读分析代码。审查未提交改动时先列出变更符号，其他问题按名称或文件定位。"
+                                "按需查看实现，引用文件名与行号。删除项只有旧行号，不能读取旧实现。")
 
 
 def benchmark():
@@ -69,14 +71,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--ask")
     mode.add_argument("--review", action="store_true", help="离线演示逐次授权与审计")
+    parser.add_argument("--workspace", type=Path, help="为 --ask 指定可信的本地 Python 项目目录")
     args = parser.parse_args()
+    if args.workspace and (not args.ask or not args.workspace.is_dir()):
+        parser.error("--workspace 仅可与 --ask 一起使用，并且必须是目录")
+    root = args.workspace.resolve() if args.workspace else SOURCE
     server = mcp_client.MCPServer("code", sys.executable,
-                                  ["-B", "-X", "utf8", str(HERE / "code_reader.py"), str(SOURCE)])
+                                  ["-B", "-X", "utf8", str(HERE / "code_reader.py"), str(root)])
     try:
         server.initialize()
         if args.review or args.ask:
             server = ReviewedTools(server)
-        mcp_client.register_server(server, safe={"find_symbol", "list_symbols", "read_symbol"})
+        mcp_client.register_server(server, safe=set(ALLOWED))
         if args.review:
             print(server.call_tool("find_symbol", {"name": "Session.save"}))
             print(server.call_tool("read_symbol", {"path": "agent.py", "name": "Session.save"}))
