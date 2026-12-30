@@ -1,6 +1,8 @@
 # Python Symbol MCP
 
-让编程助手只读需要的函数。这个 Python 标准库实现的 stdio MCP 服务解析 AST，不导入或执行目标文件。另附 [NamiAgent 集成](assistant.py) 与可复现的离线对照实验。
+让编程助手先定位函数，再由人决定是否把实现交给模型。用 Python 标准库实现 [stdio MCP 服务](code_reader.py)，解析 AST 时不执行目标文件。接入 [NamiAgent](assistant.py) 后，支持逐次授权和 JSONL 审计。
+
+[人工确认演示](#人工确认与审计) · [对照实验](#为什么分两步读取) · [自动化测试](https://github.com/Halcyon0804/python-symbol-mcp/actions/workflows/tests.yml)
 
 ## 快速试用
 
@@ -26,6 +28,27 @@ python -X utf8 -c "import code_reader as r; print(r.find_symbol('inspect_source'
 ```
 
 支持按方法名查找多个类的同名方法，也可以指定类名消除歧义。默认最多扫描 300 个 Python 文件、返回 20 项，跳过隐藏目录、虚拟环境、符号链接和无法解析的源码。搜索按确定的目录顺序进行，每次从磁盘重新解析，适合小型工作区。
+
+## 人工确认与审计
+
+在完成下方的子模块和依赖安装后，运行离线演示。它会启动真实 MCP 子进程，无需 API Key。
+
+```sh
+python -X utf8 assistant.py --review 2> review.log
+```
+
+先看到 `Session.save` 所在的文件和行号。输入 `y` 可以查看实现，直接回车则停止在定位结果。再运行一次，选择另一种处理方式，对比日志中的 `decision` 和 `status`。
+
+| 请求 | 客户端行为 | 审计结果示例 |
+| --- | --- | --- |
+| 查路径、列符号 | 直接调用 | `automatic / ok` |
+| 返回函数体 | 展示路径和名称，单次批准后调用 | `approved / ok` |
+| 拒绝、无交互终端或读取参数不完整 | 不向服务端发送读取请求 | `deny / blocked` |
+| 批准后服务端拒绝越界路径 | 返回错误，不放宽目录范围 | `approved / error` |
+
+[授权逻辑](review.py) 位于客户端，`--ask` 和 `--review` 共用。审计事件只含时间、进程序号、工具名、决策和状态，不包含问题、路径、符号名或源码。事件写入标准错误，进程异常时同一通道还可能出现诊断信息。
+
+直接连接 MCP 服务的其他客户端需自行控制授权。服务端始终限制读取范围。按名称搜索会在本机解析文件，人工确认控制的是函数体能否返回。默认对照实验只回放固定的公开样本，不触发交互。这里没有操作系统级沙箱。
 
 ## 为什么分两步读取
 

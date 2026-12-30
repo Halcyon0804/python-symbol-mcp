@@ -4,9 +4,52 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import code_reader as reader
+from review import ReviewedTools
+
+
+class ReviewTests(unittest.TestCase):
+    def setUp(self):
+        self.events = []
+        self.client = Mock()
+        self.client.call_tool.return_value = "private source"
+        self.ask = Mock(side_effect=[False, True, False])
+        self.tools = ReviewedTools(self.client, self.ask, self.events.append)
+        self.args = {"path": "private.py", "name": "secret"}
+
+    def test_approval_only_applies_once(self):
+        results = [self.tools.call_tool("read_symbol", self.args) for _ in range(3)]
+        self.assertEqual([r.startswith("Error:") for r in results], [True, False, True])
+        self.client.call_tool.assert_called_once_with("read_symbol", self.args)
+        self.ask.assert_called_with("private.py", "secret")
+        self.assertEqual([e["decision"] for e in self.events], ["deny", "approved", "deny"])
+        self.assertEqual([e["seq"] for e in self.events], [1, 2, 3])
+        for text in ["private", "secret"]:
+            self.assertNotIn(text, json.dumps(self.events))
+
+    def test_no_prompt_for_discovery_or_invalid_calls(self):
+        self.client.list_tools.return_value = [{"name": "find_symbol"}, {"name": "other"}]
+        self.assertEqual(self.tools.list_tools(), [{"name": "find_symbol"}])
+        self.tools.call_tool("find_symbol", {"name": "save"})
+        self.tools.call_tool("other", {})
+        self.tools.call_tool("read_symbol", {**self.args, "extra": 1})
+        self.ask.assert_not_called()
+        self.client.call_tool.assert_called_once()
+        self.assertEqual([e["status"] for e in self.events], ["ok", "blocked", "blocked"])
+
+    def test_transport_failure_is_recorded(self):
+        self.client.call_tool.side_effect = TimeoutError()
+        with self.assertRaises(TimeoutError):
+            self.tools.call_tool("list_symbols", {"path": "x.py"})
+        self.assertEqual(self.events[0]["status"], "error")
+
+    def test_no_terminal_blocks_read(self):
+        with patch("sys.stdin.isatty", return_value=False):
+            ReviewedTools(self.client, emit=self.events.append).call_tool("read_symbol", self.args)
+        self.client.call_tool.assert_not_called()
+        self.assertEqual(self.events[0]["status"], "blocked")
 
 
 class SymbolTests(unittest.TestCase):
